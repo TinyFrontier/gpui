@@ -2318,6 +2318,7 @@ dependencies = [
  "objc2-security",
  "parking_lot 0.13.0",
  "pathfinder_geometry",
+ "skrifa 0.50.0",
  "smallvec",
  "thiserror 2.0.21",
  "unicode-segmentation",

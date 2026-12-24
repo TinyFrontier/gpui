@@ -48,6 +48,7 @@ objc2-quartz-core = { workspace = true, features = ["CADisplayLink", "objc2-core
 objc2-security.workspace = true
 parking_lot.workspace = true
 pathfinder_geometry = { workspace = true, optional = true }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 smallvec.workspace = true
 thiserror.workspace = true
 unicode-segmentation = { workspace = true, optional = true }

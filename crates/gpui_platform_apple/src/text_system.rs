@@ -69,6 +69,9 @@ use crate::open_type::{
 #[allow(non_upper_case_globals)]
 const kCGImageAlphaOnly: u32 = 7;
 
+mod simple_line;
+mod space_rules;
+
 /// Loads each font in `bytes` as its own handle: the named instances of a
 /// variable font (Regular, Bold, ...), the fonts of a collection, or the one
 /// font of any other font file. Each handle comes with the face's descriptor,
@@ -131,6 +134,7 @@ pub struct AppleTextSystem {
     state: RwLock<AppleTextSystemState>,
     // Cached glyph measurement and drawing need not wait for line layout.
     sized_fonts: SizedFonts,
+    simple_lines: simple_line::WordCache,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -304,6 +308,7 @@ impl AppleTextSystem {
                 missing_glyph_sink: None,
             }),
             sized_fonts: SizedFonts::default(),
+            simple_lines: simple_line::WordCache::default(),
         }
     }
 }
@@ -484,6 +489,9 @@ impl PlatformTextSystem for AppleTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
+        if let Some(layout) = self.layout_simple_line(text, font_size, font_runs) {
+            return layout;
+        }
         self.state
             .write()
             .layout_line(text, font_size, font_runs, &self.sized_fonts)
@@ -2200,8 +2208,8 @@ mod tests {
     fn test_tab_paragraph_styles_are_cached_by_font_and_size() {
         let fonts = AppleTextSystem::new();
         let font_ids = [
-            fonts.font_id(&font("Helvetica")).unwrap(),
-            fonts.font_id(&font("Times")).unwrap(),
+            fonts.font_id(&font("Apple Chancery")).unwrap(),
+            fonts.font_id(&font("Arial Unicode MS")).unwrap(),
         ];
         let mut entry_count = 0;
         for font_id in font_ids {
