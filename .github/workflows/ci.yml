@@ -1,0 +1,29 @@
+name: pair
+on: push
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: '0', CARGO_PROFILE_DEV_DEBUG: '0' }
+jobs:
+  pair:
+    strategy: { fail-fast: false, matrix: { shard: [0, 1, 2, 3] } }
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-deps
+      - name: Build both
+        run: |
+          for v in "base c692a36e1af873f42c0972a240e1289074948468" "fix c4df29424db61214bbc36a872a156dfaabee5b31"; do set -- $v
+            git fetch -q --depth 1 origin $2; git checkout -qf $2; git log -1 --format='%H %s'
+            cargo test --locked -p gpui_renderer_wgpu --lib --no-run 2>&1 | tee /tmp/build.txt | tail -1
+            cp "$(grep -oE '\(target/[^)]+\)' /tmp/build.txt | tr -d '()' | tail -1)" /tmp/$1
+          done
+          cmp -s /tmp/base /tmp/fix && exit 1; ls -l /tmp/base /tmp/fix
+      - name: Alternate
+        run: |
+          cd crates/gpui_renderer_wgpu
+          cat > /tmp/one.sh <<'S'
+          timeout 60 /tmp/$1 --exact wgpu_renderer::$2 > /tmp/o.$$ 2>&1; c=$?
+          echo "$1 exit $c passed $(grep -c '^test result: ok. 1 passed' /tmp/o.$$) $2" >> /tmp/res; rm /tmp/o.$$
+          S
+          for i in $(seq 150); do for t in tests::wgpu_group_targets_follow_visible_bounds tests::wgpu_nested_group_targets_follow_visible_bounds tests::backdrop_effect_keeps_depth16_and_skips_pipeline_rebuilds tests::wgpu_group_targets_stay_unused_when_recording_is_off tests::wgpu_pipelines_compile_lazily_on_first_use_and_skip_unused_primitives tests::depth_texture_uses_unorm16_only_when_quad_depths_stay_separate effect::tests::effect_pool_keeps_latest_run_textures_even_above_budget; do echo "base $t"; echo "fix $t"; done; done | timeout 1200 xargs -P 4 -L 1 bash /tmp/one.sh 2>/dev/null
+          echo "== totals"; cut -d' ' -f1-5 /tmp/res | sort | uniq -c; echo "== by test"; grep -v 'exit 0 passed 1' /tmp/res | sort | uniq -c
