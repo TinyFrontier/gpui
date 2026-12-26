@@ -22,6 +22,7 @@ mod renderer;
 #[cfg(any(feature = "x11", feature = "wayland"))]
 mod shared_memory;
 mod system_notifications;
+mod termination;
 #[cfg(feature = "text-system")]
 mod text_system;
 mod url_scheme;

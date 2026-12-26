@@ -1,0 +1,1 @@
+gpui_platform_linux: Run the quit handlers when the app gets `SIGTERM` on Linux and FreeBSD, for example when the computer shuts down. Before, the app ended at once and lost what it saves on quitting. The signal still ends the app if its event loop does not stop within 10 seconds, start-up included.
