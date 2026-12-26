@@ -5,6 +5,7 @@ mod platform;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 mod power;
 mod system_notifications;
+mod termination;
 #[cfg(feature = "text-system")]
 mod text_system;
 #[cfg(feature = "wayland")]

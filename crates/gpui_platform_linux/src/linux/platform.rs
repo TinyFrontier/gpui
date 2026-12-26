@@ -10,6 +10,7 @@ use std::{ffi::OsString, fs::File, os::fd::AsFd, time::Duration};
 #[cfg(feature = "wayland")]
 use std::{io::Read as _, os::fd::AsRawFd};
 
+use super::termination::{Hold, TerminationWatch};
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use anyhow::ensure;
 use anyhow::{Context as _, anyhow};
@@ -519,6 +520,24 @@ impl LinuxPlatform {
         }
     }
 
+    /// Quits the app on `SIGTERM`, unless the event loop hangs. Then the signal ends the process.
+    fn quit_on_termination(&self) -> std::io::Result<(TerminationWatch, Hold)> {
+        let (terminated, quit) = oneshot::channel();
+        let signal = self.with_common(|common| common.signal.clone());
+        // Stops from inside the loop, as `quit` does.
+        self.foreground_executor()
+            .spawn(async move {
+                if quit.await.is_ok() {
+                    signal.stop();
+                }
+            })
+            .detach();
+        let watch = TerminationWatch::start(move || {
+            terminated.send(()).ok();
+        })?;
+        Ok((watch, Hold::new()?))
+    }
+
     /// Validates a requested switch, then leaves it for the event loop to apply.
     fn request_mode(&self, mode: WindowingRequest) -> Task<anyhow::Result<()>> {
         if self.pending_mode.borrow().is_some() {
@@ -667,6 +686,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
+        let (termination, _hold) = self.quit_on_termination().log_err().unzip();
         self.connect_initially();
         on_finish_launching();
 
@@ -678,6 +698,8 @@ impl Platform for LinuxPlatform {
         event_loop
             .run(None, &mut (), |_| self.apply_pending_mode())
             .log_err();
+        // The quit handlers can take their time.
+        drop(termination);
 
         let quit = self.with_common(|common| common.callbacks.quit.take());
         if let Some(mut fun) = quit {
