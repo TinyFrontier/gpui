@@ -1,0 +1,26 @@
+name: sigterm-zed
+on: push
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: '0', RUST_BACKTRACE: '1', CARGO_PROFILE_DEV_DEBUG: '0' }
+defaults: { run: { shell: bash } }
+jobs:
+  zed:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Cherry-pick onto zed main
+        run: |
+          git config user.name ci; git config user.email ci@localhost
+          git fetch -q https://github.com/zed-industries/gpui main; git checkout -q FETCH_HEAD; git log -1 --format='onto %H %s'
+          git fetch -q origin quit-on-sigterm; git cherry-pick 49ce6fc9d280481824257911bce8d8bfbc1592ed; git log -1 --stat
+      - uses: ./.github/actions/linux-deps
+      - run: cargo test --locked -p gpui_platform_linux --lib -- sigterm
+      - if: always()
+        run: cargo clippy --locked -p gpui_platform_linux -p gpui_platform --all-targets -- --deny warnings
+      - if: always()
+        run: set -o pipefail; cargo test --locked --no-fail-fast -p gpui_platform_linux -p gpui_platform 2>&1 | grep -E '^test result|FAILED|failed|panicked|signal|error'
+      - if: always()
+        name: illumos
+        run: rustup target add x86_64-unknown-illumos && cargo check --locked -p gpui_platform_linux --no-default-features --target x86_64-unknown-illumos 2>&1 | tail -15; exit ${PIPESTATUS[0]}
