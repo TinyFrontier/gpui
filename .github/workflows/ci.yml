@@ -1,0 +1,14 @@
+name: close
+on: push
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: '0', RUST_BACKTRACE: '0', CARGO_PROFILE_DEV_DEBUG: '0', GPUI_RENDERER: wgpu }
+jobs:
+  close:
+    strategy: { fail-fast: false, matrix: { shard: [0, 1] } }
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-deps
+      - run: cargo test --locked -p gpui_renderer_wgpu --lib how_long_a_drop_waits --no-run
+      - run: cargo test --locked -p gpui_renderer_wgpu --lib how_long_a_drop_waits -- --nocapture --ignored
