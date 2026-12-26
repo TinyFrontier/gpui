@@ -1,0 +1,82 @@
+name: reclaim
+on: push
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: '0', RUST_BACKTRACE: '1', CARGO_PROFILE_DEV_DEBUG: '0' }
+jobs:
+  crate:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04, ubuntu-24.04, windows-2022] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with: { tool: nextest }
+      - run: cargo nextest run --locked -p gpui_renderer_wgpu --no-run
+      - name: Reclaim tests 20 times
+        run: |
+          failed=0
+          for i in $(seq 20); do cargo nextest run --no-fail-fast --locked -p gpui_renderer_wgpu -E 'test(dropped_atlas)' > out.txt 2>&1 || failed=$((failed+1)); grep -E '^ +(PASS|FAIL|SIG[A-Z]+)' out.txt | sed 's/\[.*\]//' >> all.txt; done
+          sort all.txt | uniq -c; echo "failed runs: $failed of 20"
+      - name: All tests of the crate
+        run: for i in 1 2 3; do cargo nextest run --no-fail-fast --locked -p gpui_renderer_wgpu 2>&1 | tee out.txt | grep -E '^ +(FAIL|SIG[A-Z]+|Summary)' | sort -u || true; echo; done
+  lint:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-deps
+      - run: rustfmt --edition 2024 --check crates/gpui_renderer_wgpu/src/wgpu_atlas.rs
+      - run: cargo clippy --locked -p gpui_renderer_wgpu -p gpui_platform_linux --lib --tests -- --deny warnings
+      - if: always()
+        run: rustup target add wasm32-unknown-unknown && cargo check --locked -p gpui_renderer_wgpu --target wasm32-unknown-unknown
+  crash:
+    strategy: { fail-fast: false, matrix: { shard: [0, 1] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env: { CARGO_PROFILE_DEV_DEBUG: line-tables-only }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-deps
+      - run: sudo apt-get install -y --no-install-recommends gdb
+      - run: |
+          cargo test --locked -p gpui_renderer_wgpu --lib --no-run 2>&1 | tee /tmp/build.txt | tail -3
+          cp "$(grep -oE '\(target/[^)]+\)' /tmp/build.txt | tr -d '()' | tail -1)" /tmp/t
+      - name: Every test in its own process, 8 times
+        run: |
+          mkdir -p /tmp/c /tmp/o; echo '/tmp/c/core.%p' | sudo tee /proc/sys/kernel/core_pattern; ulimit -c unlimited
+          cd crates/gpui_renderer_wgpu
+          /tmp/t --list 2>/dev/null | sed -n 's/: test$//p' > /tmp/names
+          cat > /tmp/one.sh <<'S'
+          timeout 100 /tmp/t --exact $1 > /tmp/o/$2.$1 2>&1; c=$?
+          r=$(grep -c '^test result: ok. 1 passed' /tmp/o/$2.$1); echo "exit $c passed $r $1" >> /tmp/res
+          [ $(ls /tmp/c | wc -l) -gt 12 ] && rm -f $(ls -t /tmp/c/* | head -1); true
+          S
+          for i in $(seq 8); do while read t; do echo "$t $i"; done < /tmp/names; done | xargs -P 4 -L 1 bash /tmp/one.sh 2>/dev/null
+          echo "== totals"; cut -d' ' -f1-4 /tmp/res | sort | uniq -c
+          echo "== not ok"; grep -v 'exit 0 passed 1' /tmp/res | sort | uniq -c | sort -rn | head -60
+          for c in $(ls /tmp/c/* | head -6); do echo "== $c"; gdb -batch -ex 'info threads' -ex bt -ex 'thread apply all bt 25' /tmp/t $c 2>/dev/null | grep -vE '^\[New LWP|^warning' | cut -c1-230 | head -150; done
+  window:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04, ubuntu-24.04], shard: [0, 1] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env: { GPUI_RENDERER: wgpu, CARGO_PROFILE_DEV_DEBUG: '0' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-deps
+      - run: sudo apt-get install -y --no-install-recommends xvfb xauth
+      - run: cargo build --locked -p gpui --example window_exit
+      - name: Quit a real X11 window 60 times
+        run: |
+          cat > runs.sh <<'S'
+          crashed=0; left=0
+          for i in $(seq 60); do
+            code=0; timeout 40 target/debug/examples/window_exit $((i % 20 * 1000)) > out.txt 2> err.txt || code=$?
+            if grep -q 'left [1-9]' out.txt; then left=$((left+1)); fi
+            if [ $code != 0 ] || grep -q 'timed out' err.txt; then crashed=$((crashed+1)); echo "run $i: exit code $code"; tail -3 err.txt; fi
+          done
+          cat out.txt; tail -5 err.txt; echo "thread left: $left of 60, failed: $crashed of 60"
+          S
+          xvfb-run -a bash runs.sh
