@@ -1487,6 +1487,56 @@ mod tests {
         })
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn atlas_with_a_running_reclaim_poll(
+        device: &Arc<wgpu::Device>,
+        queue: &Arc<wgpu::Queue>,
+    ) -> WgpuAtlas {
+        let atlas = WgpuAtlas::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Bgra8Unorm,
+        );
+        queue.submit([device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
+            .finish()]);
+        atlas.schedule_reclaim_poll();
+        atlas
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn dropped_atlas_leaves_no_thread_that_uses_the_device() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        for _ in 0..8 {
+            drop(atlas_with_a_running_reclaim_poll(&device, &queue));
+            assert_eq!(Arc::strong_count(&device), 1);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn dropped_atlas_leaves_no_thread_that_uses_a_replaced_device() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        let (instance, adapter, new_device, new_queue) = test_device(None)?;
+        let replacement = WgpuContext::from_native_adapter_and_device(
+            instance,
+            adapter,
+            new_device,
+            new_queue,
+            false,
+            wgpu::TextureFormat::Bgra8Unorm,
+        );
+        let atlas = atlas_with_a_running_reclaim_poll(&device, &queue);
+        atlas.handle_device_lost(&replacement);
+        atlas.schedule_reclaim_poll();
+        drop(atlas);
+        assert_eq!(Arc::strong_count(&device), 1);
+        assert_eq!(Arc::strong_count(&replacement.device), 1);
+        Ok(())
+    }
+
     #[test]
     fn device_replacement_updates_texture_limit() -> anyhow::Result<()> {
         let context = |limit| -> anyhow::Result<_> {
