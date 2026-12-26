@@ -1,0 +1,33 @@
+name: effects
+on: push
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: '0', RUST_BACKTRACE: '0', CARGO_PROFILE_DEV_DEBUG: '0' }
+jobs:
+  effects:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04, ubuntu-24.04] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-deps
+      - run: sudo apt-get install -y --no-install-recommends vulkan-tools vulkan-validationlayers || sudo apt-get install -y vulkan-tools
+      - run: vulkaninfo --summary | grep -iE 'deviceName|driverInfo|apiVersion' || true
+      - run: |
+          set +e
+          cargo test --locked -p gpui_renderer_wgpu --lib --no-run 2>&1 | tee /tmp/build.txt | tail -3
+          cp "$(grep -oE '\(target/[^)]+\)' /tmp/build.txt | tr -d '()' | tail -1)" /tmp/t; ls -la /tmp/t
+      - name: Parallel, one thread, one process per test
+        run: |
+          set +e
+          cd crates/gpui_renderer_wgpu
+          sum() { grep -hE 'FAILED$|^frame .* differs' "$@" | sort | uniq -c; }
+          for i in $(seq 8); do timeout 100 /tmp/t wgpu_renderer > /tmp/par$i 2>&1; done; echo "== parallel, 8 runs"; sum /tmp/par*
+          for i in $(seq 4); do timeout 200 /tmp/t wgpu_renderer::effect --test-threads=1 > /tmp/one$i 2>&1; timeout 200 /tmp/t kept_frame --test-threads=1 >> /tmp/one$i 2>&1; done; echo "== one thread, 4 runs"; sum /tmp/one*
+          for t in $(/tmp/t --list 2>/dev/null | grep -E 'effect|kept_frame' | sed -n 's/: test$//p'); do for i in 1 2 3; do timeout 100 /tmp/t --exact $t > /tmp/x-$i-${t##*:} 2>&1; done; done; echo "== own process, 3 runs"; sum /tmp/x-*
+          true
+      - name: Synchronization validation
+        env: { VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation, VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT }
+        run: |
+          set +e
+          cd crates/gpui_renderer_wgpu
+          for t in effect_bindings_follow switching_between_compute a_full_frame_keeps redrawing_changes_matches_redrawing_everything_with; do echo "== $t"; RUST_LOG=warn timeout 200 /tmp/t $t --nocapture 2>&1 | grep -E 'VUID|SYNC|HAZARD|Validation|test result|differs' | cut -c1-500 | sort | uniq -c | sort -rn | head -8; done; true
