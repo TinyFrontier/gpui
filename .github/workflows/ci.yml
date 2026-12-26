@@ -14,7 +14,7 @@ jobs:
         run: |
           git config user.name ci; git config user.email ci@localhost
           git fetch -q https://github.com/zed-industries/gpui main; git checkout -q FETCH_HEAD; git log -1 --format='onto %H %s'
-          git fetch -q origin quit-on-sigterm; git cherry-pick 49ce6fc9d280481824257911bce8d8bfbc1592ed; git log -1 --stat
+          git fetch -q origin quit-on-sigterm; git cherry-pick 44b06d2c28e8acb3c5e56dc3bcbd2cd108965cf0; git log -1 --stat
       - uses: ./.github/actions/linux-deps
       - run: cargo test --locked -p gpui_platform_linux --lib -- sigterm
       - if: always()
