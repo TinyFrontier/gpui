@@ -1466,6 +1466,45 @@ mod tests {
     use gpui::{AtlasKey, ImageId, PlatformAtlas, RenderImageParams, block_on};
     use std::{borrow::Cow, sync::Arc};
 
+    #[test]
+    #[ignore]
+    fn how_long_a_drop_waits() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        for textures in [0usize, 1, 16] {
+            let mut times = Vec::new();
+            for round in 0..400u64 {
+                let atlas = WgpuAtlas::new(device.clone(), queue.clone(), wgpu::TextureFormat::Bgra8Unorm);
+                let dropped: Vec<_> = (0..textures)
+                    .map(|_| {
+                        let texture = device.create_texture(&wgpu::TextureDescriptor {
+                            label: None,
+                            size: wgpu::Extent3d { width: 2048, height: 2048, depth_or_array_layers: 1 },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::Bgra8Unorm,
+                            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                            view_formats: &[], texture_binding_view_dimension: None,
+                        });
+                        queue.write_texture(texture.as_image_copy(), &vec![7u8; 2048 * 2048 * 4], wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(2048 * 4), rows_per_image: None }, texture.size());
+                        texture
+                    })
+                    .collect();
+                queue.submit([device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish()]);
+                drop(dropped);
+                atlas.schedule_reclaim_poll();
+                std::thread::sleep(Duration::from_micros(round % 40 * 500));
+                let start = std::time::Instant::now();
+                drop(atlas);
+                times.push(start.elapsed());
+                if textures == 16 && round == 60 { break; }
+            }
+            times.sort();
+            println!("textures {textures}: {} drops, median {:?}, 99% {:?}, longest {:?}", times.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]);
+        }
+        Ok(())
+    }
+
     fn test_device_and_queue() -> anyhow::Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
         let (_, _, device, queue) = test_device(None)?;
         Ok((Arc::new(device), Arc::new(queue)))
