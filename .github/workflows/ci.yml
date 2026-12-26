@@ -1,0 +1,34 @@
+name: reclaim
+on: push
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: '0', RUST_BACKTRACE: '1', CARGO_PROFILE_DEV_DEBUG: '0' }
+jobs:
+  crate:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with: { tool: nextest }
+      - run: cargo nextest run --locked -p gpui_renderer_wgpu --no-run
+      - name: Reclaim tests 20 times
+        run: |
+          failed=0
+          for i in $(seq 20); do cargo nextest run --no-fail-fast --locked -p gpui_renderer_wgpu -E 'test(dropped_atlas)' > out.txt 2>&1 || failed=$((failed+1)); grep -E '^ +(PASS|FAIL)' out.txt | sed 's/\[.*\]//' >> all.txt; done
+          sort all.txt | uniq -c; echo "failed runs: $failed of 20"
+      - name: All tests of the crate
+        run: for i in 1 2 3; do cargo nextest run --no-fail-fast --locked -p gpui_renderer_wgpu 2>&1 | tee out.txt | grep -E '^ +(FAIL|Summary)' | sort -u || true; echo; done
+  lint:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/linux-deps
+      - run: rustfmt --edition 2024 --check crates/gpui_renderer_wgpu/src/wgpu_atlas.rs
+      - run: cargo clippy --locked -p gpui_renderer_wgpu -p gpui_platform_linux --lib --tests -- --deny warnings
+      - if: always()
+        run: rustup target add wasm32-unknown-unknown && cargo check --locked -p gpui_renderer_wgpu --target wasm32-unknown-unknown
