@@ -785,7 +785,6 @@ impl Platform for LinuxPlatform {
     }
 
     fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
-        let (termination, _hold) = self.quit_on_termination().log_err().unzip();
         self.connect_initially();
         on_finish_launching();
 
@@ -797,8 +796,6 @@ impl Platform for LinuxPlatform {
         event_loop
             .run(None, &mut (), |_| self.apply_pending_mode())
             .log_err();
-        // The quit handlers can take their time.
-        drop(termination);
 
         if let Some(mut quit) = self.callbacks().quit.take() {
             quit();
