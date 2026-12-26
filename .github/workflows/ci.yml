@@ -1,0 +1,79 @@
+name: sigterm
+on: push
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: '0', RUST_BACKTRACE: '1', CARGO_PROFILE_DEV_DEBUG: '0' }
+defaults: { run: { shell: bash } }
+jobs:
+  suite:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-22.04, ubuntu-24.04, windows-2022], v: [base, fix] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: git fetch -q --depth 1 origin 44b06d2c28e8acb3c5e56dc3bcbd2cd108965cf0 5f84f521e06d461a76253c98c0d1335337360480; [ ${{ matrix.v }} = fix ] && git checkout -qf 44b06d2c28e8acb3c5e56dc3bcbd2cd108965cf0 || git checkout -qf 5f84f521e06d461a76253c98c0d1335337360480; git log -1 --format='%H %s'
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with: { tool: nextest }
+      - run: |
+          p="-p gpui_platform -p gpui_platform_linux"; [ $RUNNER_OS = Windows ] && p="-p gpui_platform -p gpui_platform_windows"
+          echo "P=$p" >> $GITHUB_ENV; cargo nextest run --locked $p --no-run
+      - if: runner.os == 'Linux'
+        name: The new test 20 times
+        run: |
+          for i in $(seq 20); do cargo nextest run --no-fail-fast --locked $P -E 'test(sigterm)' > out.txt 2>&1 || true; grep -E '^ +(PASS|FAIL|SIG[A-Z]+|TIMEOUT)' out.txt | sed 's/\[.*\]//' | sort -u >> all.txt; [ $i = 1 ] && tail -40 out.txt; done; sort all.txt | uniq -c
+      - name: All tests twice
+        run: |
+          [ $RUNNER_OS = Linux ] && { mkdir -p /tmp/c; echo '/tmp/c/core.%e.%p' | sudo tee /proc/sys/kernel/core_pattern; ulimit -c unlimited; }
+          for i in 1 2; do cargo nextest run --no-fail-fast --locked $P > run$i.txt 2>&1 || true; grep -E '^ +(FAIL|SIG[A-Z]+|TIMEOUT|ABORT|Summary)' run$i.txt | sed 's/\[ *[0-9.]*s\]//' | sort -u; echo; done; ls -la /tmp/c 2>/dev/null || true
+  windows-of-linux:
+    strategy: { fail-fast: false, matrix: { backend: [x11, wayland], v: [base, fix] } }
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: git fetch -q --depth 1 origin 44b06d2c28e8acb3c5e56dc3bcbd2cd108965cf0 5f84f521e06d461a76253c98c0d1335337360480; [ ${{ matrix.v }} = fix ] && git checkout -qf 44b06d2c28e8acb3c5e56dc3bcbd2cd108965cf0 || git checkout -qf 5f84f521e06d461a76253c98c0d1335337360480; git log -1 --format='%H %s'
+      - uses: ./.github/actions/linux-deps
+      - run: sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb xauth openbox xdotool xclip x11-xkb-utils x11-utils sway wtype wl-clipboard
+      - run: bash .github/scripts/linux-window-tests.sh ${{ matrix.backend }}
+  lint:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: git fetch -q --depth 1 origin 44b06d2c28e8acb3c5e56dc3bcbd2cd108965cf0; git checkout -qf 44b06d2c28e8acb3c5e56dc3bcbd2cd108965cf0
+      - uses: ./.github/actions/linux-deps
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with: { tool: 'cargo-shear@1.14.1,cargo-deny@0.19.9' }
+      - run: cargo fmt --all -- --check
+      - if: always()
+        run: cargo shear --locked --deny-warnings --check-test-targets
+      - if: always()
+        run: f=$(find . -name deny.toml -not -path './target/*' | head -1); cargo deny --locked check --config $f licenses bans sources 2>&1 | tail -20
+      - if: always()
+        run: cargo clippy --locked -p gpui_platform_linux -p gpui_platform --all-targets -- --deny warnings
+      - if: always()
+        run: for f in "" wayland x11 text-system; do cargo check --locked -p gpui_platform_linux --no-default-features --features "$f"; done
+  program:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir /tmp/ci; cp ci-sigterm/* /tmp/ci/
+      - uses: ./.github/actions/linux-deps
+      - run: sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb sway bc
+      - run: |
+          for v in "base 5f84f521e06d461a76253c98c0d1335337360480" "fix 44b06d2c28e8acb3c5e56dc3bcbd2cd108965cf0"; do set -- $v
+            git fetch -q --depth 1 origin $2; git checkout -qf $2; git log -1 --format='%H %s'; mkdir -p crates/gpui/examples; cp /tmp/ci/sigterm.rs crates/gpui/examples/
+            cargo build --locked -p gpui --example sigterm; cp target/debug/examples/sigterm /tmp/$1; done; cmp -s /tmp/base /tmp/fix && exit 1; true
+      - run: bash /tmp/ci/sigterm.sh headless /tmp/base /tmp/fix
+      - if: always()
+        run: bash /tmp/ci/sigterm.sh x11 /tmp/base /tmp/fix
+      - if: always()
+        run: bash /tmp/ci/sigterm.sh wayland /tmp/base /tmp/fix
+      - if: always()
+        name: systemctl stop
+        run: |
+          chmod 755 /tmp/base /tmp/fix
+          for v in base fix; do sudo systemd-run --unit=app-$v --uid=$(id -u) /tmp/$v idle headless; done; sleep 4
+          for v in base fix; do echo "== $v"; systemctl show app-$v -p ActiveState; sudo systemctl stop app-$v; systemctl show app-$v -p Result -p ActiveState; sudo journalctl -u app-$v -o cat --no-pager; done
